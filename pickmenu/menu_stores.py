@@ -255,17 +255,20 @@ def load_review_summaries() -> dict[tuple[str, str], dict[str, Any]]:
     with psycopg.connect(menu_reco.dsn(), connect_timeout=5) as db:
         db.read_only = True
         rows = db.execute("""
-            SELECT integrated_store_id, detail_food, review_count, few_reviews, positive, disappointing_reviews,
+            SELECT integrated_store_id, detail_food, review_count, few_reviews, positive, mixed, negative,
+                   disappointing_reviews,
                    repeat_ratio, repeat_sample_count, quantity_review
             FROM pickmenu_data.current_menu_scores""").fetchall()
     result: dict[tuple[str, str], dict[str, Any]] = {}
-    for store_id, food, reviews, few, positive, disappointing, repeat, samples, quantity in rows:
+    for store_id, food, reviews, few, positive, mixed, negative, disappointing, repeat, samples, quantity in rows:
         if not store_id or not food or not reviews or positive is None or disappointing is None:
             continue
         if positive + disappointing != reviews:
             continue  # 합이 맞지 않는 행은 잘못된 비율을 보여 주지 않게 뺀다.
         item: dict[str, Any] = {"food": food, "reviews": reviews, "few": bool(few), "positive": positive,
                                 "disappointing": disappointing}
+        if mixed is not None and negative is not None and min(mixed, negative) >= 0 and mixed + negative == disappointing:
+            item.update(mixed=mixed, negative=negative)
         if quantity in {"많음", "보통", "적음"}:
             item["quantity"] = quantity
         if repeat is not None and (samples or 0) >= REPEAT_SAMPLES:

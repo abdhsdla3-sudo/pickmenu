@@ -41,6 +41,7 @@ pre { background: #f6f7f2; border-radius: 8px; padding: 8px; font-size: 12px; wh
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
 .row input[type=text], .row textarea { flex: 1; min-width: 180px; }
 .msgs { margin: 6px 0; padding-left: 18px; }
+.feedback-message { white-space: pre-wrap; overflow-wrap: anywhere; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .saved { color: var(--green); font-size: 12px; }
 @media (max-width: 600px) { .top { padding: 10px 16px; } main { padding: 14px 12px 50px; } .kpi b { font-size: 20px; } }

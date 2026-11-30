@@ -53,6 +53,20 @@ def build_catalog(path):
 
 
 class FamilyTest(unittest.TestCase):
+    def test_store_review_totals_keep_mixed_and_negative_separate(self):
+        with patch("psycopg.connect") as connect, patch("menu_stores.menu_reco.dsn"):
+            db = connect.return_value.__enter__.return_value
+            db.execute.return_value.fetchall.return_value = [
+                ("SW_a", "육회", 10, False, 6, 1, 3, 4, None, 0, "적음"),
+                ("SW_b", "육회", 10, False, 6, 2, 3, 4, None, 0, None),
+            ]
+            summaries = menu_stores.load_review_summaries()
+        self.assertEqual(summaries[("SW_a", "육회")]["mixed"], 1)
+        self.assertEqual(summaries[("SW_a", "육회")]["negative"], 3)
+        self.assertEqual(summaries[("SW_a", "육회")]["quantity"], "적음")
+        self.assertNotIn("negative", summaries[("SW_b", "육회")])
+        self.assertEqual(summaries[("SW_b", "육회")]["disappointing"], 4)
+
     def test_menus_group_by_standard_food(self):
         menus = [menu(name) for name in IDS]
         result = recommend(menus, Profile.parse({}, ["고기"]))

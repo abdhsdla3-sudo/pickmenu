@@ -9,6 +9,10 @@ const REVIEW = {unchecked: "미검수", correct: "맞음", wrong: "틀림"};
 const STATE = {new: "접수", in_progress: "처리 중", done: "완료"};
 const KIND = {bad_recommendation: "추천이 별로예요", error: "오류 신고", idea: "의견"};
 const STATUS = {ok: "성공", busy: "대기 초과", off: "AI 꺼짐", error: "오류", timeout: "시간 초과"};
+const CONDITION_VALUES = {goal: {balance: "균형 식사", protein: "단백질 중심", light: "가벼운 식사"},
+  spice: {mild: "안 매운 쪽", hot: "매운 쪽"}, soup: {yes: "있음", no: "없음"}};
+const MENTION_ROLES = {want: "먹고 싶음", eaten: "이미 먹음", avoid: "빼고 싶음", avoid_inside: "이 재료가 든 메뉴 제외",
+  leftover: "남은 음식·곁들임", other: "기타 언급"};
 
 function el(tag, text, className) {
   const item = document.createElement(tag);
@@ -74,7 +78,10 @@ function kpi(value, label) {
 function conditionChips(conditions) {
   const chips = el("div", undefined, "chips");
   for (const [key, value] of Object.entries(conditions || {})) {
-    chips.append(el("span", `${FIELD[key] || key}: ${value === true ? "예" : value}`, "chip"));
+    if (key === "mentions" || value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
+    const display = Array.isArray(value) ? value.join(", ") : typeof value === "boolean" ? (value ? "예" : "아니요")
+      : CONDITION_VALUES[key]?.[value] ?? value;
+    chips.append(el("span", `${FIELD[key] || key} · ${display}`, "chip"));
   }
   if (!chips.childElementCount) chips.append(el("span", "조건 없음", "chip warn"));
   return chips;
@@ -169,7 +176,7 @@ async function chats(status = "") {
     URL.revokeObjectURL(link.href);
   });
   tools.append(pick, exportButton,
-    el("span", `이야기 추천 대화를 ${data.keep_days}일 동안 보관해요(아이디 없음).`, "muted"));
+    el("span", `사용자 발화 → AI가 추출한 조건 → 서버 확인 후 바뀐 조건 → 추천 메뉴 순으로 비교하세요. 대화는 ${data.keep_days}일 동안 보관해요.`, "muted"));
   panel.append(tools);
   if (!data.chats.length) panel.append(el("p", "검수할 대화가 없어요.", "muted"));
   for (const chat of data.chats) {
@@ -180,12 +187,28 @@ async function chats(status = "") {
     if (chat.clarified) head.append(el("span", "되물음", "chip"));
     const list = el("ol", undefined, "msgs");
     chat.messages.forEach(message => list.append(el("li", message)));
-    card.append(head, list, el("strong", "이번 대화로 바뀐 조건(서버 해석 후)"), conditionChips(chat.conditions));
-    if (chat.menus.length) card.append(el("p", `추천 메뉴: ${chat.menus.join(", ")}`, "muted"));
-    const raw = el("details");
-    raw.append(el("summary", "AI 원래 출력 보기"), el("pre", chat.ai_output ? JSON.stringify(chat.ai_output, null, 1)
-      : "AI 호출 없음(이전 결과 재사용 또는 규칙으로 처리)"));
-    card.append(raw);
+    card.append(head, el("strong", "사용자 발화"), list, el("strong", "AI가 추출한 조건 · 서버 보정 전"));
+    if (chat.ai_output) {
+      card.append(el("p", "AI가 대화에서 읽어 낸 식사 조건이에요. 사용자에게 보인 답변 문장은 여기에 포함되지 않아요.", "muted"),
+        conditionChips(chat.ai_output));
+      if (Array.isArray(chat.ai_output.mentions)) {
+        const mentions = el("ul", undefined, "msgs");
+        for (const mention of chat.ai_output.mentions) {
+          if (typeof mention?.text !== "string") continue;
+          const role = MENTION_ROLES[mention.role] || "역할 미분류";
+          const details = [mention.modifier, mention.in].filter(value => typeof value === "string" && value);
+          mentions.append(el("li", `${mention.text} · ${role}${details.length ? ` · ${details.join(" · ")}` : ""}`));
+        }
+        if (mentions.childElementCount) card.append(mentions);
+      }
+      const raw = el("details");
+      raw.append(el("summary", "개발용 조건 JSON 보기"), el("pre", JSON.stringify(chat.ai_output, null, 2)));
+      card.append(raw);
+    } else card.append(el("p", "이 요청에 별도로 저장된 AI 조건 출력이 없어요. 이전 결과를 재사용하거나 서버 규칙으로 처리했을 수 있어요.", "muted"));
+    card.append(el("strong", "이번 대화로 바뀐 조건 · 서버 확인 후"),
+      el("p", "저장된 취향과 비교해 이번 대화에서 변경된 값이에요.", "muted"), conditionChips(chat.conditions),
+      el("p", chat.menus.length ? `추천 메뉴 · ${chat.menus.join(", ")}`
+        : chat.clarified ? "조건을 더 확인하기 위해 다시 물었어요." : "이 요청에서 추천한 메뉴가 없어요.", "muted"));
     const row = el("div", undefined, "row");
     const note = el("input");
     note.type = "text";
@@ -233,10 +256,15 @@ async function feedback(status = "") {
     const head = el("div", undefined, "chips");
     head.append(el("span", `#${item.id} · ${when(item.at)}`, "chip"), el("span", KIND[item.kind] || item.kind,
       item.kind === "error" ? "chip warn" : "chip"), el("span", STATE[item.status], item.status === "done" ? "chip ok" : "chip"));
-    card.append(head, el("p", item.message || "(내용 없음)"));
+    const message = item.message || (item.kind === "bad_recommendation"
+      ? "이전 버전의 ‘추천이 별로예요’ 버튼으로 바로 접수된 평가예요. 작성한 이유는 남아 있지 않아요."
+      : "작성된 설명이 남아 있지 않아요.");
+    card.append(head, el("p", message, "feedback-message"));
     const context = item.context || {};
-    card.append(el("p", `방식: ${context.mode === "chat" ? "이야기" : "선택지"} · 조건: ${context.conditions || "-"} · `
-      + `추천 메뉴: ${(context.menus || []).join(", ") || "-"}`, "muted"));
+    const mode = {chat: "이야기", choice: "선택지"}[context.mode];
+    const contextParts = [mode && `추천 방식 · ${mode}`, context.menus?.length && `추천 메뉴 · ${context.menus.join(", ")}`,
+      context.conditions && `저장된 조건 · ${context.conditions}`].filter(Boolean);
+    if (contextParts.length) card.append(el("p", contextParts.join(" / "), "muted"));
     if (item.updated_by) card.append(el("p", `마지막 처리: ${item.updated_by} · ${when(item.updated_at)}`, "muted"));
     const row = el("div", undefined, "row");
     const state = el("select");

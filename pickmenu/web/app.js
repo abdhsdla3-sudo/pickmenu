@@ -440,7 +440,14 @@ async function openDetail(item, button, store) {
   }
 }
 
-// 이 매장·이 음식(이름이 다른 같은 음식 메뉴를 합친 값)의 리뷰 판정 집계. 리뷰 원문은 공개하지 않으므로 인용문을 만들지 않고 건수만 보여 준다.
+function reviewCounts(data) {
+  const counts = [["만족", data.positive]];
+  if (data.mixed != null && data.negative != null) counts.push(["혼합", data.mixed], ["부정", data.negative]);
+  else counts.push(["아쉬움(혼합·부정)", data.disappointing]);
+  return counts.map(([label, value]) => `${label} ${value.toLocaleString("ko-KR")}건`).join(" · ");
+}
+
+// 이 매장·이 음식(이름이 다른 같은 음식 메뉴를 합친 값)의 리뷰 판정 집계.
 function reviewSummary(store) {
   const section = node("section", undefined, "review-summary");
   const data = store.review_summary;
@@ -449,36 +456,23 @@ function reviewSummary(store) {
     section.append(node("p", "이 매장의 이 음식은 리뷰가 적거나 없어 요약이 없어요.", "review-notice"));
     return section;
   }
-  const count = value => value.toLocaleString("ko-KR");
-  const chips = node("div", undefined, "review-chips");
-  const chip = text => chips.append(node("span", text, "review-chip"));
-  // 리뷰가 적은 매장은 비율을 강조하지 않는다.
-  if (!data.few && data.positive / data.reviews >= 0.8) chip("만족 리뷰가 많아요 👍");
-  if (data.quantity === "많음") chip("양이 푸짐해요 🍚");
-  if (data.quantity === "적음") chip("양이 적다는 평이 있어요");
-  if (!data.few && data.repeat_ratio >= 0.5) chip("단골 주문이 많아요 🔁");
-  if (chips.children.length) section.append(chips);
+  section.append(node("p", reviewCounts(data), "review-counts"));
   if (data.few) {
-    section.append(node("p", `이 매장의 ${data.food} 리뷰가 적어(${count(data.reviews)}건) 참고만 해 주세요.`, "review-notice"));
+    section.append(node("p", `집계에 포함된 리뷰가 ${data.reviews.toLocaleString("ko-KR")}건으로 적어 참고만 해 주세요.`, "review-notice"));
   }
   const toggle = node("button", undefined, "review-toggle");
   toggle.type = "button";
-  toggle.append(node("span", `만족 리뷰 (${count(data.positive)}건)`), node("span", "⌄", "review-arrow"));
+  toggle.append(node("span", "리뷰 집계 자세히 보기"), node("span", "⌄", "review-arrow"));
   toggle.lastChild.setAttribute("aria-hidden", "true");
   toggle.setAttribute("aria-expanded", "false");
   const panel = node("div", undefined, "review-panel");
   panel.id = "review-panel";
   panel.hidden = true;
   toggle.setAttribute("aria-controls", panel.id);
-  const bar = node("div", undefined, "review-bar");
-  bar.setAttribute("aria-hidden", "true");
-  const fill = node("i");
-  fill.style.width = `${Math.round(100 * data.positive / data.reviews)}%`;
-  bar.append(fill);
-  panel.append(bar, node("p", `${data.food} 리뷰 ${count(data.reviews)}건 중 만족 ${count(data.positive)}건 · 아쉬움 ${count(data.disappointing)}건`));
-  if (data.quantity) panel.append(node("p", `양: ${data.quantity} (리뷰 기반 판정)`));
-  if (data.repeat_ratio !== undefined) panel.append(node("p", `이 매장 ${data.food} 단골 주문 ${Math.round(100 * data.repeat_ratio)}%`));
-  panel.append(node("p", `이 매장에서 이름이 다른 ${data.food} 메뉴까지 합쳐 리뷰 내용을 분석한 값이에요. 리뷰 원문은 보여 주지 않아요.`, "tiny"));
+  panel.append(node("p", `집계 대상 ${data.reviews.toLocaleString("ko-KR")}건 · 혼합은 좋았던 점과 아쉬운 점이 함께 있는 리뷰예요. 중립 리뷰는 집계에서 제외돼요.`));
+  if (data.quantity) panel.append(node("p", `양 평가 · ${data.quantity}`));
+  if (data.repeat_ratio !== undefined && !data.few) panel.append(node("p", `단골 주문 신호 ${Math.round(100 * data.repeat_ratio)}%`));
+  panel.append(node("p", `이 매장에서 이름이 다른 ${data.food} 메뉴까지 합친 결과예요. 리뷰 원문이나 항목별 불만 사유는 제공하지 않아요.`, "tiny"));
   toggle.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
@@ -534,6 +528,7 @@ function openFeedback(context = {}, kind = "idea") {
   feedbackContext = context;
   feedbackForm.reset();
   feedbackForm.elements.kind.value = kind;
+  updateFeedbackHint();
   feedbackForm.hidden = false;
   feedbackStatus.textContent = "";
   feedbackDialog.showModal();
@@ -545,6 +540,13 @@ async function sendFeedback(kind, message, context) {
 }
 
 document.querySelector("#nav-feedback").addEventListener("click", () => openFeedback());
+document.querySelector("#nav-service-info").addEventListener("click", () => document.querySelector("#service-info").showModal());
+function updateFeedbackHint() {
+  feedbackForm.elements.message.placeholder = feedbackForm.elements.kind.value === "bad_recommendation"
+    ? "예: 안 매운 메뉴를 골랐는데 매운 메뉴가 나왔어요."
+    : "어느 화면에서 어떤 일이 있었는지 알려주세요.";
+}
+feedbackForm.elements.kind.addEventListener("change", updateFeedbackHint);
 feedbackForm.addEventListener("submit", async event => {
   event.preventDefault();
   if (feedbackSend.disabled) return;
@@ -573,26 +575,14 @@ function feedbackBox(data) {
   const bad = node("button", "👎 추천이 별로예요", "small-link");
   const open = node("button", "오류 신고·의견", "small-link");
   bad.type = open.type = "button";
+  bad.setAttribute("aria-haspopup", "dialog");
   open.setAttribute("aria-haspopup", "dialog");
-  const done = node("p", "", "tiny feedback-done");
-  done.setAttribute("role", "status");
   // 추천 화면의 검색어와 알레르기 등 사용자의 입력 조건은 자동 전송하지 않는다.
   const context = {mode: sourceMode, menus: (data.families || []).slice(0, 5).map(family => family.name.slice(0, 24))};
-  bad.addEventListener("click", async () => {
-    bad.disabled = true;
-    try {
-      await sendFeedback("bad_recommendation", "", context);
-      bad.hidden = true;
-      done.textContent = "의견을 보냈어요. 운영자가 확인할게요.";
-    } catch (error) {
-      done.textContent = error.message;
-    } finally {
-      bad.disabled = false;
-    }
-  });
+  bad.addEventListener("click", () => openFeedback(context, "bad_recommendation"));
   open.addEventListener("click", () => openFeedback(context, "error"));
   row.append(bad, open);
-  box.append(row, done);
+  box.append(row);
   return box;
 }
 
@@ -1063,6 +1053,10 @@ function familyStoreItem(store, family) {
   text.append(name, node("p", `${store.district} · 이 가게의 해당 메뉴 리뷰 ${store.reviews.toLocaleString("ko-KR")}건${distance}`,
     "store-meta"));
   if (store.address) text.append(node("p", store.address, "store-address"));
+  if (store.review_summary) {
+    const summary = store.review_summary;
+    text.append(node("p", `${summary.food} 리뷰 · ${reviewCounts(summary)}${summary.few ? " · 표본 적음" : ""}`, "review-counts"));
+  }
   appendFranchiseNutrition(text, store);
   if (store.comment) {
     // 사실 문장(서버 작성)과 AI 한마디를 나눠 보여 준다. 예전 응답은 comment 한 줄만 있다.
