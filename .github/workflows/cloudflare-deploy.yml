@@ -1,0 +1,73 @@
+name: Cloudflare deploy
+
+# 수동 실행만 한다(push로 자동 배포하지 않는다). 운영(production)은 GitHub Environment 보호 규칙(승인자)을 걸어 둔다.
+# 필요한 설정(docs/CLOUDFLARE_DEPLOYMENT.md):
+#   Secrets  CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+#   Variables D1_STAGING_ID, D1_PRODUCTION_ID (wrangler.jsonc에 실제 ID를 적지 않은 경우)
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 배포 환경
+        type: choice
+        options: [staging, production]
+        default: staging
+      migrate:
+        description: D1 마이그레이션(migrations/)을 먼저 적용
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        working-directory: cloudflare
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: 기존 단위 시험
+        working-directory: pickmenu
+        run: |
+          python3 -m pip install -q -r requirements-runtime.txt
+          python3 -X utf8 -m unittest discover -s tests
+      - name: Worker 단위 시험
+        run: python3 -X utf8 -m unittest discover -s tests
+      - name: 도구 설치
+        run: |
+          npm ci
+          python3 -m pip install -q uv
+      - name: Pyodide 패키지 받기
+        run: bash scripts/vendor.sh
+      - name: 빌드
+        run: python3 -X utf8 scripts/build.py --check-vendor
+      - name: D1 ID 채우기
+        env:
+          STAGING_ID: ${{ vars.D1_STAGING_ID }}
+          PRODUCTION_ID: ${{ vars.D1_PRODUCTION_ID }}
+        run: |
+          if [ -n "$STAGING_ID" ]; then sed -i "s/REPLACE_WITH_STAGING_D1_ID/$STAGING_ID/" wrangler.jsonc; fi
+          if [ -n "$PRODUCTION_ID" ]; then sed -i "s/REPLACE_WITH_PROD_D1_ID/$PRODUCTION_ID/" wrangler.jsonc; fi
+          if grep -q "REPLACE_WITH_$( [ '${{ inputs.environment }}' = production ] && echo PROD || echo STAGING )_D1_ID" wrangler.jsonc; then
+            echo "D1 ID가 없습니다. 저장소 Variables 또는 wrangler.jsonc를 확인하세요." >&2; exit 1
+          fi
+      - name: D1 마이그레이션
+        if: inputs.migrate
+        run: npx wrangler d1 migrations apply DB --env ${{ inputs.environment }} --remote
+      - name: 배포
+        run: npx wrangler deploy --env ${{ inputs.environment }}

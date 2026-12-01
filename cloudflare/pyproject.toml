@@ -1,0 +1,10 @@
+[project]
+name = "pickmenu-worker"
+version = "1.15.0"
+description = "PickMenu on Cloudflare Python Workers"
+requires-python = ">=3.12"
+# Worker에 함께 올리는 패키지(Pyodide 빌드). 회원 프로필 Fernet 암호화와 scrypt 비밀번호 검증에 쓴다.
+dependencies = ["cryptography"]
+
+[dependency-groups]
+dev = ["workers-py", "workers-runtime-sdk"]

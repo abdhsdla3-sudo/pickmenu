@@ -1,5 +1,19 @@
 # 변경 이력
 
+## 1.15.0 (2026-12-01)
+
+- Cloudflare 이전 준비: `cloudflare/`에 Python Workers + Static Assets + D1 + Workers AI 구성을 추가했다. 기존 화면·추천 로직·프롬프트·서버 검사는 그대로 재사용하고, 로컬 서버·로컬 GPU 없이 동작한다. 원격 배포와 운영 데이터 이전은 하지 않았다(승인 후 진행).
+- LLM 공급자 구조(공통 인터페이스, Workers AI, 개발 전용 Ollama)와 비용 통제(하루 Neurons 상한, 월 초과 비용 상한, 사용자별 하루 한도, 12시간 캐시, 제한적 재시도, 토큰·호출 기록)를 넣었다. 예산을 넘으면 AI 대화만 멈추고 선택지 추천은 계속된다.
+- D1 스키마(`cloudflare/migrations/0001_initial.sql`)와 내보내기·가져오기·검증 스크립트(`export_d1.py`, `verify_d1.py`), 관리자 권한 스크립트(`admin_d1.py`), 동작 시험(`smoke_test.py`), AI 품질 평가(`eval_chat.py`), 비용 추정(`cost_estimate.py`)을 추가했다.
+- 기존 모듈은 DB·네트워크 입출력과 계산을 나눴다(`build_*`, `*_from_rows`, `prime`, `ChatRequest`, `parse_json_object` 등). 기존 VM 서버 동작과 API 계약은 같다.
+- `hashlib.scrypt`가 없는 환경에서 같은 값을 내는 비밀번호 해시 경로와 `PICKMENU_ACCOUNT_KEYS` 환경변수 키를 추가했다. 기존 회원 해시·암호화 프로필을 그대로 검증·복호화한다.
+- 설정: `cloudflare/wrangler.jsonc`(개발·스테이징·운영), `.env.example`, `cloudflare/.dev.vars.example`, 수동 배포 워크플로 `.github/workflows/cloudflare-deploy.yml`. DB 마이그레이션은 Cloudflare D1에만 해당하며 기존 VM DB는 바뀌지 않는다.
+- 문서: `docs/MIGRATION_PLAN.md`, `docs/CLOUDFLARE_DEPLOYMENT.md`, `docs/COST_ESTIMATION.md`, `docs/MIGRATION_REPORT.md`.
+- 스테이징 시험 반영: 메뉴-리뷰 근거를 메뉴별 묶음 표로 바꾸는 D1 마이그레이션 `0002_menu_review_pack.sql`(약 15만 행 → 약 1만 행). Workers AI 생각 단계 끄기(`PICKMENU_AI_REASONING=off`, 기본값), 가게 한마디 짧은 시간 제한(`PICKMENU_AI_OPTIONAL_TIMEOUT_SECONDS`), 실제 D1 ID를 Git 밖에 두는 `deploy_config.py`, 동작 시험의 User-Agent 지정. 무료 플랜은 AI 대화가 CPU 한도를 넘어 Workers Paid가 필요하다.
+- AI 조건 추출 보정: AI가 넘긴 음식군은 그 단어가 메뉴 이름 안에만 있으면 받지 않는다("찜닭"→찜·조림, "라면"→면, "쌀국수"→아시안). 음식군 이름 자체인 메뉴(치킨·죽·족발)는 그대로다. VM 서버에도 적용되며, 기록된 회귀 문장 결과는 바뀌지 않았다. 범용 모델용 보강 프롬프트 `PICKMENU_LLM_PROMPT=v1-plus`를 추가하고 Cloudflare 기본값으로 했다(기존 v1·v2 문장은 그대로).
+- 매장 상세에 실제 리뷰를 추가했다(로그인 회원만). 이 매장에서 이 메뉴를 주문한 리뷰 원문을 '좋았던 리뷰'(긍정)와 '아쉬운 리뷰'(부정·혼합)로 나눠 최근순 5개씩 보여 주고 '리뷰 더 보기'로 넘긴다. 원문은 원본 리뷰 CSV와 감성분류 최종라벨에서 `cloudflare/scripts/export_reviews.py`로 만든 D1 `review_text`(마이그레이션 `0003_review_text.sql`)에서 읽는다. 작성자·사업자번호·주소·주문 정보는 넣지 않고 연락처는 가린다. 매장 목록 응답에 공개 해시 `store_id`를 더했다. 리뷰 원문 기능이 없는 VM 서버에서는 이 영역이 보이지 않는다.
+- 컴퓨터 브라우저(가로 761px 이상)에서 매장 상세를 열면 화면 가운데 폰 화면 틀 안쪽에 꼭 맞게 열린다(테두리 안쪽 크기·둥근 모서리, 안에서 스크롤). 창 크기를 바꾸거나 스크롤해도 틀을 따라간다. 휴대폰 화면(760px 이하)은 그대로다.
+
 ## 1.14.6 (2026-11-30)
 
 - 매장 추천 목록과 상세에 만족·혼합·부정 리뷰 집계를 함께 표시한다. 기존 합산 집계만 있으면 아쉬움 건수로 표시한다.

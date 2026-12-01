@@ -330,7 +330,8 @@ class LLMTest(unittest.TestCase):
         self.assertEqual(llm.food_mentions("짬뽕밥 빼고 짬뽕 먹을래", list(foods)), (["짬뽕"], ["짬뽕밥"]))
         with patch.object(llm, "generate", return_value={"meal_category": "버거·샌드위치"}):
             profile, _ = llm.conditions({"messages": ["햄버거 먹고 싶어"], "profile": {}}, ["버거·샌드위치"], foods)
-        self.assertEqual((profile.query, profile.meal_category), ("햄버거", "버거·샌드위치"))
+        # 1.15.0: '버거'는 메뉴 이름(햄버거) 안에만 있으므로 음식군 조건으로 받지 않는다(검색어로 같은 결과).
+        self.assertEqual((profile.query, profile.meal_category), ("햄버거", ""))
         # 메뉴가 속하지 않은 음식군은 버리고, 메뉴 이름의 '탕'은 국물 조건이 아니다.
         with patch.object(llm, "generate", return_value={"meal_category": "밥·덮밥"}):
             profile, _ = llm.conditions({"messages": ["김밥 먹고 싶어"], "profile": {}}, ["밥·덮밥", "분식"], foods)
@@ -702,6 +703,30 @@ class LLMTest(unittest.TestCase):
                 llm.extract_conditions(["치킨"], ["치킨"])
             self.assertIs(generate.call_args.args[0], llm.CONDITION_PROMPT_V2)
             self.assertEqual(generate.call_args.args[2], llm.CONDITION_SCHEMA_V2)
+            with patch.dict(os.environ, {"PICKMENU_LLM_PROMPT": "v1-plus"}):
+                llm.extract_conditions(["치킨"], ["치킨"])
+            self.assertIs(generate.call_args.args[0], llm.CONDITION_PROMPT_PLUS)
+            self.assertIsNone(generate.call_args.args[2])
+        self.assertTrue(llm.CONDITION_PROMPT_PLUS.startswith(llm.CONDITION_PROMPT))
+
+    def test_menu_name_alone_is_not_a_category(self):
+        # "찜닭"의 '찜', "라면"의 '면', "쌀국수"(아시안 단서)는 메뉴 이름일 뿐이라 AI가 넘긴 음식군을 받지 않는다.
+        categories = ["찜·조림", "면", "아시안", "치킨", "죽", "국밥·해장국"]
+        foods = {"찜닭": {"찜·조림", "닭요리"}, "라면": {"면"}, "쌀국수": {"아시안", "면"}, "치킨": {"치킨"},
+                 "죽": {"죽"}, "해장국": {"국밥·해장국"}, "국수": {"면"}}
+        cases = [(["매콤한 찜닭"], {"query": "찜닭", "meal_category": "찜·조림"}, ("찜닭", "")),
+                 (["라면 뭐 있어?", "아니 안 맵고"], {"query": "라면", "meal_category": "면"}, ("라면", "")),
+                 (["쌀국수 땡긴다"], {"query": "쌀국수", "meal_category": "아시안"}, ("쌀국수", "")),
+                 # 음식군 이름 자체를 말했거나 메뉴 밖에 음식군 단어가 있으면 그대로 받는다.
+                 (["치킨 종류 중에서 골라 주세요"], {"meal_category": "치킨"}, ("치킨", "치킨")),
+                 (["죽 부탁해"], {"meal_category": "죽"}, ("죽", "죽")),
+                 (["해장국 뭐 있어?"], {"meal_category": "국밥·해장국"}, ("해장국", "국밥·해장국")),
+                 (["면 요리 중에 라면"], {"query": "라면", "meal_category": "면"}, ("라면", "면")),
+                 (["찜 요리로 찜닭"], {"query": "찜닭", "meal_category": "찜·조림"}, ("찜닭", "찜·조림"))]
+        for messages, output, want in cases:
+            with self.subTest(messages=messages), patch.object(llm, "generate", return_value=output):
+                profile, _ = llm.conditions({"messages": messages, "profile": {}}, categories, foods)
+                self.assertEqual((profile.query, profile.meal_category), want)
 
     def test_reply_summarizes_conditions_without_model(self):
         cats = ["중식", "면", "고기", "밥·덮밥"]

@@ -1,0 +1,24 @@
+# 빌드 시 pickmenu/에서 복사하는 파일(원본은 pickmenu/)
+/public/
+/src/*.py
+!/src/entry.py
+/src/*.json
+/src/*.txt
+/src/VERSION
+# Pyodide 패키지·도구
+/python_modules/
+/.venv-workers/
+/.venv-tools/
+/node_modules/
+/.wrangler/
+pylock.toml
+# 비밀값·데이터 내보내기
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+/export/
+*.sql.gz
+
+# 실제 D1 ID와 그것을 채운 배포 설정(scripts/deploy_config.py)
+.d1-ids.json
+/wrangler.deploy.jsonc

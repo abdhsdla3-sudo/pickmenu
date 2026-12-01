@@ -123,9 +123,22 @@ def initialize_schema(db: sqlite3.Connection, path: Path) -> None:
                    "nickname_masked,created_at,(profile IS NOT NULL) AS has_profile FROM users")
 
 
+def _scrypt(password: bytes, salt: bytes, n: int, r: int, p: int, dklen: int = 64) -> bytes:
+    """hashlib.scrypt와 같은 값. Cloudflare Python Workers(Pyodide)에는 hashlib.scrypt가 없어
+    같은 알고리즘의 cryptography 구현을 쓴다(기존 해시를 그대로 검증할 수 있다)."""
+    if hasattr(hashlib, "scrypt"):
+        return hashlib.scrypt(password, salt=salt, n=n, r=r, p=p, dklen=dklen)
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+    try:
+        return Scrypt(salt=salt, length=dklen, n=n, r=r, p=p).derive(password)
+    except Exception as error:  # 잘못된 매개변수는 hashlib과 같이 ValueError로 알린다.
+        raise ValueError("invalid scrypt parameters") from error
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, **SCRYPT)
+    digest = _scrypt(password.encode("utf-8"), salt, **SCRYPT)
     encode = base64.b64encode
     return f"scrypt${SCRYPT['n']}${SCRYPT['r']}${SCRYPT['p']}${encode(salt).decode()}${encode(digest).decode()}"
 
@@ -136,8 +149,8 @@ def verify_password(password: str, stored: str) -> bool:
         if kind != "scrypt":
             return False
         expected = base64.b64decode(digest)
-        actual = hashlib.scrypt(password.encode("utf-8"), salt=base64.b64decode(salt),
-                                n=int(n), r=int(r), p=int(p), dklen=len(expected))
+        actual = _scrypt(password.encode("utf-8"), base64.b64decode(salt),
+                         n=int(n), r=int(r), p=int(p), dklen=len(expected))
     except (ValueError, TypeError):
         return False
     return hmac.compare_digest(actual, expected)
@@ -290,7 +303,7 @@ def login(payload: Any) -> tuple[str, dict[str, Any]]:
         row = db.execute("SELECT id, password_hash, profile,username_masked FROM users WHERE username = ?",
                          (owner,)).fetchone()
         # 없는 아이디도 같은 시간이 걸리도록 비교용 해시를 계산한다.
-        stored = row[1] if row else _DUMMY_HASH
+        stored = row[1] if row else dummy_hash()
         if not verify_password(password, stored) or row is None:
             if row is not None:
                 _record_failure(owner)
@@ -344,4 +357,12 @@ def save_profile(user_id: int, value: Any) -> dict[str, str] | None:
     return profile
 
 
-_DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+_dummy: list[str] = []
+
+
+def dummy_hash() -> str:
+    """없는 아이디 로그인에도 같은 계산 시간을 쓰기 위한 비교용 해시. 처음 쓸 때 만든다
+    (Cloudflare Python Workers는 시작 단계의 난수 사용을 막는다: 시작 스냅샷이 모든 인스턴스에 복제되기 때문)."""
+    if not _dummy:
+        _dummy.append(hash_password(secrets.token_urlsafe(16)))
+    return _dummy[0]

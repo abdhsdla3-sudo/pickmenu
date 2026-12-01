@@ -164,7 +164,8 @@ def record_chat(messages: list[str], ai_output: dict[str, Any] | None, condition
         pass
 
 
-def add_feedback(payload: Any) -> int:
+def feedback_values(payload: Any) -> tuple[str, str, dict[str, Any]]:
+    """의견 입력 검증(종류, 내용, 화면 맥락). 잘못되면 ValueError."""
     if not isinstance(payload, dict):
         raise ValueError("의견 형식을 확인해 주세요.")
     kind = payload.get("kind")
@@ -181,6 +182,11 @@ def add_feedback(payload: Any) -> int:
         if isinstance(raw.get("menus"), list) else [],
         "conditions": clip(raw.get("conditions"), 200),
     }
+    return kind, message, context
+
+
+def add_feedback(payload: Any) -> int:
+    kind, message, context = feedback_values(payload)
     with connect() as db:
         cursor = db.execute("INSERT INTO feedback (at,kind,message,context) VALUES (?,?,?,?)",
                             (now(), kind, message, json.dumps(context, ensure_ascii=False)))
@@ -206,9 +212,11 @@ def overrides() -> dict[str, dict[str, Any]]:
     return value
 
 
-def apply_overrides(menus: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """숨긴 메뉴를 빼고 표시 이름을 바꾼다. 원본 목록과 메뉴는 고치지 않는다."""
-    changes = overrides()
+def apply_overrides(menus: list[dict[str, Any]],
+                    changes: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """숨긴 메뉴를 빼고 표시 이름을 바꾼다. 원본 목록과 메뉴는 고치지 않는다.
+    `changes`를 주면 운영 DB 대신 그 값을 쓴다(Cloudflare D1에서 읽은 값)."""
+    changes = overrides() if changes is None else changes
     if not changes:
         return menus
     result = []
@@ -252,6 +260,11 @@ def menu_rows(menus: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
                 "SELECT menu_id,hidden,display_name,note,updated_at,updated_by FROM menu_overrides")}
     except sqlite3.Error:
         saved = {}
+    return build_menu_rows(menus, query, saved)
+
+
+def build_menu_rows(menus: list[dict[str, Any]], query: str, saved: dict[str, Any]) -> list[dict[str, Any]]:
+    """메뉴 검색 결과(저장된 변경 사항 `saved`: 메뉴 ID → (숨김, 표시 이름, 메모, 수정 시각, 수정자))."""
     query = query.strip()
     found = []
     for menu in menus:
@@ -292,6 +305,21 @@ def summary(days: int = 14) -> dict[str, Any]:
                            (start,)).fetchall()
         feedback = Counter(status for status, in db.execute("SELECT status FROM feedback"))
         reviews = Counter(status for status, in db.execute("SELECT status FROM chats"))
+    return build_summary(days, current, events, first_event, first_seen, past, calls, feedback, reviews)
+
+
+def summary_start(days: int, current: int) -> tuple[int, datetime]:
+    """요약 기간의 시작 시각(KST 자정)."""
+    today = datetime.fromtimestamp(current, KST).replace(hour=0, minute=0, second=0, microsecond=0)
+    first_day = today - timedelta(days=days - 1)
+    return int(first_day.timestamp()), first_day
+
+
+def build_summary(days: int, current: int, events: list[Any], first_event: int | None,
+                  first_seen: dict[str, int], past: list[Any], calls: list[Any],
+                  feedback: Counter[str], reviews: Counter[str]) -> dict[str, Any]:
+    """조회한 운영 기록 행 → 관리 화면 요약(SQLite·Cloudflare D1 공통)."""
+    _, first_day = summary_start(days, current)
     dates = [first_day + timedelta(days=offset) for offset in range(days)]
     collected_from = datetime.fromtimestamp(first_event, KST).date() if first_event is not None else None
     labels = [date.strftime("%m-%d") for date in dates]
@@ -365,10 +393,33 @@ def chats(status: str = "", limit: int = 50) -> list[dict[str, Any]]:
             sql += " WHERE status=?"
             args = (status,)
         rows = db.execute(sql + " ORDER BY id DESC LIMIT ?", (*args, max(1, min(limit, 200)))).fetchall()
-    return [{"id": r[0], "at": r[1], "messages": json.loads(r[2]),
-             "ai_output": json.loads(r[3]) if r[3] else None, "conditions": json.loads(r[4]),
-             "clarified": bool(r[5]), "menus": json.loads(r[6]), "status": r[7], "note": r[8], "reviewer": r[9]}
-            for r in rows]
+    return [chat_row(r) for r in rows]
+
+
+CHAT_COLUMNS = "id,at,messages,ai_output,conditions,clarified,menus,status,note,reviewer"
+FEEDBACK_COLUMNS = "id,at,kind,message,context,status,note,updated_at,updated_by"
+AI_CALL_COLUMNS = "at,purpose,model,ms,prompt_tokens,output_tokens,status,error"
+AUDIT_COLUMNS = "at,actor,action,target,before,after"
+
+
+def chat_row(r: Any) -> dict[str, Any]:
+    return {"id": r[0], "at": r[1], "messages": json.loads(r[2]),
+            "ai_output": json.loads(r[3]) if r[3] else None, "conditions": json.loads(r[4]),
+            "clarified": bool(r[5]), "menus": json.loads(r[6]), "status": r[7], "note": r[8], "reviewer": r[9]}
+
+
+def feedback_row(r: Any) -> dict[str, Any]:
+    return {"id": r[0], "at": r[1], "kind": r[2], "message": r[3], "context": json.loads(r[4]), "status": r[5],
+            "note": r[6], "updated_at": r[7], "updated_by": r[8]}
+
+
+def ai_call_row(r: Any) -> dict[str, Any]:
+    return {"at": r[0], "purpose": r[1], "model": r[2], "ms": r[3], "prompt_tokens": r[4],
+            "output_tokens": r[5], "status": r[6], "error": r[7]}
+
+
+def audit_row(r: Any) -> dict[str, Any]:
+    return {"at": r[0], "actor": r[1], "action": r[2], "target": r[3], "before": r[4], "after": r[5]}
 
 
 def review_chat(chat_id: int, payload: Any, actor: str) -> None:
@@ -395,8 +446,7 @@ def feedback_rows(status: str = "") -> list[dict[str, Any]]:
             sql += " WHERE status=?"
             args = (status,)
         rows = db.execute(sql + " ORDER BY id DESC LIMIT 200", args).fetchall()
-    return [{"id": r[0], "at": r[1], "kind": r[2], "message": r[3], "context": json.loads(r[4]), "status": r[5],
-             "note": r[6], "updated_at": r[7], "updated_by": r[8]} for r in rows]
+    return [feedback_row(r) for r in rows]
 
 
 def update_feedback(feedback_id: int, payload: Any, actor: str) -> None:
@@ -419,16 +469,14 @@ def ai_calls(limit: int = 100) -> list[dict[str, Any]]:
     with connect() as db:
         rows = db.execute("SELECT at,purpose,model,ms,prompt_tokens,output_tokens,status,error FROM ai_calls "
                           "ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)).fetchall()
-    return [{"at": r[0], "purpose": r[1], "model": r[2], "ms": r[3], "prompt_tokens": r[4],
-             "output_tokens": r[5], "status": r[6], "error": r[7]} for r in rows]
+    return [ai_call_row(r) for r in rows]
 
 
 def audit_rows(limit: int = 100) -> list[dict[str, Any]]:
     with connect() as db:
         rows = db.execute("SELECT at,actor,action,target,before,after FROM audit ORDER BY id DESC LIMIT ?",
                           (max(1, min(limit, 500)),)).fetchall()
-    return [{"at": r[0], "actor": r[1], "action": r[2], "target": r[3], "before": r[4], "after": r[5]}
-            for r in rows]
+    return [audit_row(r) for r in rows]
 
 
 def main() -> None:

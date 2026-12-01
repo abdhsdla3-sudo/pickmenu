@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ _coords: dict[str, Any] = {"key": None, "value": {}, "address": {}}
 
 def store_locations() -> dict[str, tuple[float, float]]:
     """PICKMENU_STORE_COORDS(geocode_stores.py 결과 CSV)의 매장ID → (위도, 경도). 파일이 바뀌면 다시 읽는다."""
+    if isinstance(_coords["key"], tuple) and _coords["key"][:1] == ("primed",):
+        return _coords["value"]  # prime(locations=...)으로 넣은 좌표(Cloudflare D1)
     configured = os.environ.get("PICKMENU_STORE_COORDS")
     if not configured:
         return {}
@@ -50,20 +53,26 @@ def store_locations() -> dict[str, tuple[float, float]]:
     with _lock:
         if _coords["key"] == key:
             return _coords["value"]
-    value: dict[str, tuple[float, float]] = {}
-    address: dict[str, str] = {}
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        for row in csv.DictReader(handle):
-            try:
-                lat, lng = float(row["latitude"]), float(row["longitude"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if row.get("status", "").startswith("OK") and 33 <= lat <= 39 and 124 <= lng <= 132:
-                value[row["store_id"]] = (lat, lng)
-                address[row["store_id"]] = row.get("road_address") or row.get("address_used") or ""
+        value, address = build_locations(csv.DictReader(handle))
     with _lock:
         _coords.update(key=key, value=value, address=address)
     return value
+
+
+def build_locations(rows: Iterable[dict[str, Any]]) -> tuple[dict[str, tuple[float, float]], dict[str, str]]:
+    """좌표 CSV 행 → (매장ID → (위도, 경도), 매장ID → 도로명 주소). 확인된(OK) 국내 좌표만 쓴다."""
+    value: dict[str, tuple[float, float]] = {}
+    address: dict[str, str] = {}
+    for row in rows:
+        try:
+            lat, lng = float(row["latitude"]), float(row["longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (row.get("status") or "").startswith("OK") and 33 <= lat <= 39 and 124 <= lng <= 132:
+            value[row["store_id"]] = (lat, lng)
+            address[row["store_id"]] = row.get("road_address") or row.get("address_used") or ""
+    return value, address
 
 
 def store_address(store_id: str) -> str:
@@ -123,13 +132,18 @@ def load_store_names() -> dict[str, str]:
     queries = ("SELECT integrated_store_id, store_name FROM pickmenu_data.current_menu_scores",
                "SELECT integrated_store_id, store_name FROM pickmenu_data.current_store_id_review",
                "SELECT store_id, store_name FROM pickmenu_data.current_survey_stores")
-    names: dict[str, str] = {}
     with psycopg.connect(menu_reco.dsn(), connect_timeout=5) as db:
         db.read_only = True
-        for query in queries:
-            for store_id, name in db.execute(query).fetchall():
-                if store_id and name:
-                    names.setdefault(store_id, name)
+        return build_store_names([db.execute(query).fetchall() for query in queries])
+
+
+def build_store_names(sources: list[list[tuple[str, str]]]) -> dict[str, str]:
+    """(매장 ID, 이름) 목록들 → 매장 이름. 앞 목록의 이름을 우선한다."""
+    names: dict[str, str] = {}
+    for rows in sources:
+        for store_id, name in rows:
+            if store_id and name:
+                names.setdefault(store_id, name)
     return names
 
 
@@ -160,20 +174,29 @@ def franchise_nutrition() -> dict[tuple[str, str], dict[str, Any]]:
             with psycopg.connect(menu_reco.dsn(), connect_timeout=5, row_factory=dict_row) as db:
                 db.read_only = True
                 rows = db.execute("SELECT * FROM pickmenu_franchise.public_store_nutrition").fetchall()
-            values = {}
-            for row in rows:
-                key = (row.pop("store_id"), row.pop("standard_menu_id"))
-                for field in ("energy_kcal", "protein_g", "carbohydrate_g", "fat_g", "sugar_g", "sodium_mg"):
-                    if row[field] is not None:
-                        row[field] = float(row[field])
-                values[key] = row
-            _nutrition["value"] = values
+            _nutrition["value"] = build_franchise_nutrition(rows)
         except ImportError:  # PostgreSQL 드라이버 없이 실행하는 로컬 환경
             _nutrition["value"] = None
         except psycopg.Error:
             _nutrition["value"] = None
         _nutrition["checked"] = time.monotonic()
         return _nutrition["value"] or {}
+
+
+NUTRITION_FIELDS = ("energy_kcal", "protein_g", "carbohydrate_g", "fat_g", "sugar_g", "sodium_mg")
+
+
+def build_franchise_nutrition(rows: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """public_store_nutrition 행(딕셔너리) → (매장 ID, 메뉴 ID)별 영양 정보."""
+    values = {}
+    for original in rows:
+        row = dict(original)
+        key = (row.pop("store_id"), row.pop("standard_menu_id"))
+        for field in NUTRITION_FIELDS:
+            if row.get(field) is not None:
+                row[field] = float(row[field])
+        values[key] = row
+    return values
 
 
 def has_franchise_nutrition(path: Path, menu_ids: list[str], district: str) -> bool:
@@ -183,6 +206,12 @@ def has_franchise_nutrition(path: Path, menu_ids: list[str], district: str) -> b
     rows = store_rows(path, menu_ids, district)
     if district and not rows:
         rows = store_rows(path, menu_ids, "")
+    return franchise_in_rows(nutrition, rows)
+
+
+def franchise_in_rows(nutrition: dict[tuple[str, str], dict[str, Any]],
+                      rows: list[tuple[str, str, str, int]]) -> bool:
+    """store_rows 결과 중 공개 프랜차이즈 영양 정보가 있는 (매장, 메뉴)가 있는지."""
     return any((store_id, menu_id) in nutrition for menu_id, store_id, _, _ in rows)
 
 
@@ -195,12 +224,17 @@ def load_store_facts() -> dict[str, dict[str, Any]]:
     """
     import psycopg
 
-    totals: dict[str, dict[str, Any]] = {}
     with psycopg.connect(menu_reco.dsn(), connect_timeout=5) as db:
         db.read_only = True
         rows = db.execute("""
             SELECT integrated_store_id, review_count, positive, store_repeat_ratio, repeat_sample_count,
                    quantity_review FROM pickmenu_data.current_menu_scores""").fetchall()
+    return build_store_facts(rows)
+
+
+def build_store_facts(rows: list[tuple[Any, ...]]) -> dict[str, dict[str, Any]]:
+    """(매장 ID, 리뷰 수, 긍정, 가게 재주문 비율, 재주문 표본, 양 판정) 행 → 가게 근거."""
+    totals: dict[str, dict[str, Any]] = {}
     for store_id, reviews, positive, repeat, samples, quantity in rows:
         if not store_id:
             continue
@@ -259,6 +293,11 @@ def load_review_summaries() -> dict[tuple[str, str], dict[str, Any]]:
                    disappointing_reviews,
                    repeat_ratio, repeat_sample_count, quantity_review
             FROM pickmenu_data.current_menu_scores""").fetchall()
+    return build_review_summaries(rows)
+
+
+def build_review_summaries(rows: list[tuple[Any, ...]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """current_menu_scores 리뷰 판정 행 → (매장 ID, 표준 음식명)별 집계."""
     result: dict[tuple[str, str], dict[str, Any]] = {}
     for store_id, food, reviews, few, positive, mixed, negative, disappointing, repeat, samples, quantity in rows:
         if not store_id or not food or not reviews or positive is None or disappointing is None:
@@ -306,6 +345,15 @@ def stores(path: Path, menus: list[dict[str, Any]], district: str, limit: int = 
     citywide = bool(district) and not rows
     if citywide:
         rows = store_rows(path, ids, "")
+    return stores_from_rows(rows, citywide, menus, district, limit, origin)
+
+
+def stores_from_rows(rows: list[tuple[str, str, str, int]], citywide: bool, menus: list[dict[str, Any]],
+                     district: str, limit: int = 50,
+                     origin: tuple[float, float] | None = None) -> dict[str, Any]:
+    """store_rows 결과로 매장 목록을 만든다(DB 없이 계산하므로 Cloudflare D1 조회 결과도 받는다)."""
+    rows = list(rows)
+    ids = [menu["standard_menu_id"] for menu in menus]
     order = {mid: at for at, mid in enumerate(ids)}
     places = store_locations()
     store_ids = {row[1] for row in rows}
@@ -347,7 +395,8 @@ def stores(path: Path, menus: list[dict[str, Any]], district: str, limit: int = 
         "district": district, "citywide": citywide, "names_available": names is not None,
         "store_count": len(rows), "total": len(rows),
         "location_used": origin is not None, "located": sum(row[1] in km for row in rows),
-        "stores": [{"standard_menu_id": mid, "menu_name": by_id[mid]["name"],
+        # store_id: 매장 상세에서 이 매장·이 메뉴의 리뷰를 불러올 때 쓰는 공개 해시 ID(사업자번호·주소 원문 아님).
+        "stores": [{"standard_menu_id": mid, "store_id": store_id, "menu_name": by_id[mid]["name"],
                     "store_name": (names or {}).get(store_id), "district": where, "reviews": count}
                    for mid, store_id, where, count in rows[:limit]]}
     for store, row in zip(result["stores"], rows[:limit], strict=True):
@@ -378,3 +427,23 @@ def stores(path: Path, menus: list[dict[str, Any]], district: str, limit: int = 
             store["distance_km"] = round(km[row[1]], 1) if row[1] in km else None
             store["store_score"] = round(scores[(row[0], row[1])])
     return result
+
+
+def prime(*, names: dict[str, str] | None = None, facts: dict[str, dict[str, Any]] | None = None,
+          summaries: dict[tuple[str, str], dict[str, Any]] | None = None,
+          nutrition: dict[tuple[str, str], dict[str, Any]] | None = None,
+          locations: tuple[dict[str, tuple[float, float]], dict[str, str]] | None = None) -> None:
+    """PostgreSQL·좌표 CSV 대신 미리 읽은 값을 캐시에 넣는다(Cloudflare D1). 값은 CACHE_SECONDS 동안 쓴다.
+
+    호출하는 쪽이 CACHE_SECONDS보다 짧은 주기로 다시 넣어야 캐시가 PostgreSQL 조회로 넘어가지 않는다.
+    """
+    checked = time.monotonic()
+    with _lock:
+        for cache, value in ((_names, names), (_facts, facts), (_summaries, summaries)):
+            if value is not None:
+                cache.update(value=value, checked=checked)
+        if locations is not None:
+            _coords.update(key=("primed", checked), value=locations[0], address=locations[1])
+    if nutrition is not None:
+        with _nutrition_lock:
+            _nutrition.update(value=nutrition, checked=checked)

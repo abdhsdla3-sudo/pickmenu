@@ -380,6 +380,12 @@ def load_from_db(conninfo: str | None = None) -> Data:
             SELECT group_name, visible FROM pickmenu_data.current_preference_groups
             ORDER BY row_number""").fetchall()
         pairs = db.execute("SELECT group_name, column_name FROM pickmenu_data.current_preference_candidates").fetchall()
+    return build_data(next(iter(batch.values())) if batch else "", menus, columns, groups, pairs)
+
+
+def build_data(batch_id: str, menus: list[dict[str, Any]], columns: list[dict[str, Any]],
+               groups: list[dict[str, Any]], pairs: list[dict[str, Any]]) -> Data:
+    """참고자료 행(딕셔너리) → Data. PostgreSQL과 Cloudflare D1 조회 결과를 같은 방법으로 조립한다."""
     for menu in menus:
         for key in ("rating", "balance_score", "protein_score", "recommendation_score", "repeat_ratio"):
             if menu[key] is not None:
@@ -388,8 +394,7 @@ def load_from_db(conninfo: str | None = None) -> Data:
     for pair in pairs:
         group_columns[pair["group_name"]].add(pair["column_name"])
     return Data(menus, {c["column_name"]: c for c in columns}, dict(group_columns),
-                [g["group_name"] for g in groups if g["visible"]],
-                next(iter(batch.values())) if batch else "")
+                [g["group_name"] for g in groups if g["visible"]], batch_id)
 
 
 def data() -> Data:
@@ -415,3 +420,12 @@ def reference_data() -> Data | None:
     except Exception:  # 드라이버 미설치·연결 실패는 카탈로그 값만으로 추천한다.
         _failed["at"] = time.monotonic()
         return None
+
+
+def prime(value: Data) -> None:
+    """PostgreSQL 대신 미리 읽은 참고자료를 캐시에 넣는다(Cloudflare D1). CACHE_SECONDS 안에 다시 넣는다."""
+    import time
+
+    with _lock:
+        _cache.update(data=value, checked=time.monotonic())
+    _failed["at"] = float("-inf")

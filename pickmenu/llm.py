@@ -87,12 +87,58 @@ def _report(purpose: str, model: str, started: float, body: dict[str, Any] | Non
         pass
 
 
+PURPOSE_CONDITIONS = "조건 추출"
+PURPOSE_MOOD = "매장 소개"
+
+
+@dataclass(frozen=True)
+class ChatRequest:
+    """모델 공급자(로컬 Ollama, Cloudflare Workers AI)와 무관한 AI 요청 한 건.
+
+    프롬프트·입력·출력 형식은 여기서 한 번만 정한다. 공급자는 이 값을 자기 API 형식으로 바꿔 보내고
+    JSON 객체를 돌려준다(`parse_json_object`). 클라우드 공급자는 `cloudflare/src/cf/ai/`에 있다.
+    """
+    purpose: str
+    instruction: str
+    data: Any
+    schema: dict[str, Any] | None = None
+    temperature: float = 0.1
+    wait: bool = False
+    max_tokens: int = 1536
+
+    def user_content(self) -> str:
+        return json.dumps(self.data, ensure_ascii=False)
+
+
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
+
+
+def parse_json_object(text: Any) -> dict[str, Any]:
+    """모델 출력 → JSON 객체. 생각(<think>) 블록·코드 울타리·앞뒤 말을 걷어 낸다. 객체가 아니면 ValueError."""
+    if isinstance(text, dict):
+        return text
+    if not isinstance(text, str):
+        raise ValueError("text required")
+    cleaned = _FENCE.sub("", _THINK.sub("", text).strip()).strip()
+    try:
+        value = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("object required") from None
+        value = json.loads(cleaned[start:end + 1])
+    if not isinstance(value, dict):
+        raise ValueError("object required")
+    return value
+
+
 def generate(instruction: str, data: Any, schema: dict[str, Any] | None = None,
              temperature: float = 0.1, *, wait: bool = False) -> dict[str, Any]:
     """wait=True면 다른 요청이 AI를 쓰는 동안 대기열에서 기다린다(PICKMENU_LLM_QUEUE명, PICKMENU_LLM_WAIT_SECONDS초)."""
     base = os.environ.get("PICKMENU_LLM_URL", "").rstrip("/")
     model = os.environ.get("PICKMENU_LLM_MODEL", "pickmenu-llm:8b")
-    purpose = "조건 추출" if instruction.startswith(CONDITION_PROMPT) else "매장 소개"
+    purpose = PURPOSE_CONDITIONS if instruction.startswith(CONDITION_PROMPT) else PURPOSE_MOOD
     started = time.monotonic()
     if not base or not _enter(wait):
         _report(purpose, model, started, None, "busy" if base else "off", "")
@@ -115,7 +161,7 @@ def generate(instruction: str, data: Any, schema: dict[str, Any] | None = None,
         if not isinstance(result, dict):
             raise ValueError("object required")
         _report(purpose, model, started, body, "ok", "")
-        if purpose == "조건 추출":
+        if purpose == PURPOSE_CONDITIONS:
             _last.conditions = result
         return result
     except (URLError, OSError, ValueError, KeyError, TypeError) as error:
@@ -134,6 +180,14 @@ CONDITION_PROMPT = (
     'meal_category(제공된 categories 중 정확히 일치), allergy(알레르기 재료,100자이하), '
     'exclude(기피 재료,100자이하). 일반 대화나 음식과 관계없는 요청은 빈 객체. '
     '최신 조건을 우선하며 이전 알레르기를 해제하거나 안전하다고 판단하지 않는다.')
+# v1-plus: v1과 출력 키가 같고, 파인튜닝하지 않은 범용 모델(Cloudflare Workers AI)이 자주 틀리는 점만 덧붙인다.
+# v1 문장은 파인튜닝 모델의 학습 문장이라 바꾸지 않는다.
+CONDITION_PROMPT_PLUS = CONDITION_PROMPT + (
+    ' query는 음식 메뉴 이름만 넣는다. 술·음료(막걸리, 소주, 맥주, 와인, 커피 등)는 query가 아니며 '
+    '함께 먹고 싶다고 한 음식을 query로 한다. meal_category는 사용자가 음식 종류를 직접 말했을 때만 넣고'
+    '("국물 요리", "분식 중에", "면 요리") 메뉴 이름만 말했으면 비운다. '
+    '예: "매콤한 찜닭" → {"query": "찜닭", "spice": "hot"}, "쌀국수 땡긴다" → {"query": "쌀국수"}, '
+    '"비 오는 날엔 전에 막걸리" → {"query": "전", "meal_category": "전·부침"}')
 # 출력 형식 v2: v1 키에 mentions(언급과 역할)와 exclude_groups(뺄 음식 묶음)를 더한다. v1 키는 그대로라
 # v1으로 학습한 모델 출력도 받는다. PICKMENU_LLM_PROMPT=v2일 때만 v2 프롬프트를 쓴다(기본 v1).
 ROLES = ("want", "eaten", "avoid", "avoid_inside", "leftover", "other")
@@ -197,15 +251,17 @@ def conditions(payload: Any, categories: list[str],
 
 
 def resolve_story(history: list[str], profile: Profile, categories: list[str],
-                  foods: dict[str, set[str]]) -> Profile:
+                  foods: dict[str, set[str]], result: dict[str, Any] | None = None) -> Profile:
     """대화 → 추천 조건. foods: 대표 음식명 → 그 음식이 속한 음식군(사용자가 말한 메뉴 이름을 찾는 데 쓴다).
 
     단계: 입력 확인 → AI 추출(extract_conditions) → 문장 정리(read_story) → 단서 확인(ground_cues)
     → 음식군(resolve_category) → 재료(resolve_ingredients) → 맛 → 메뉴(resolve_menus, 꾸밈말 메뉴 포함)
     → 뺄 음식군·묶음(resolve_exclusions) → 문장에 명시한 식단·지역(apply_explicit). 단계 순서가 결과에 영향을 준다(뒤 단계가 앞 값을 고친다).
     AI 출력에 mentions(v2)가 있으면 근거를 확인해(ground_mentions) 메뉴·묶음 단계에 반영한다. 없으면(v1) 지금과 같다.
+    `result`: 다른 공급자(Cloudflare Workers AI)가 `condition_request`로 미리 받은 AI 출력. 없으면 로컬 AI를 부른다.
     """
-    result = extract_conditions(history, categories)
+    if result is None:
+        result = extract_conditions(history, categories)
     v2_compat(result, categories, foods, "\n".join(history))
     story = read_story(history, foods)
     values = dict(vars(profile))
@@ -516,12 +572,21 @@ def read_history(payload: Any) -> list[str]:
     return history
 
 
+def condition_request(history: list[str], categories: list[str]) -> ChatRequest:
+    """조건 추출 요청(프롬프트 v1/v1-plus/v2는 PICKMENU_LLM_PROMPT)."""
+    data = {"messages": history, "categories": categories}
+    version = os.environ.get("PICKMENU_LLM_PROMPT", "v1")
+    if version == "v2":
+        return ChatRequest(PURPOSE_CONDITIONS, CONDITION_PROMPT_V2, data, CONDITION_SCHEMA_V2, wait=True)
+    if version == "v1-plus":
+        return ChatRequest(PURPOSE_CONDITIONS, CONDITION_PROMPT_PLUS, data, wait=True)
+    return ChatRequest(PURPOSE_CONDITIONS, CONDITION_PROMPT, data, wait=True)
+
+
 def extract_conditions(history: list[str], categories: list[str]) -> dict[str, Any]:
     """AI가 대화에서 뽑은 조건(검증 전 원본)."""
-    if os.environ.get("PICKMENU_LLM_PROMPT", "v1") == "v2":
-        return generate(CONDITION_PROMPT_V2, {"messages": history, "categories": categories},
-                        CONDITION_SCHEMA_V2, wait=True)
-    return generate(CONDITION_PROMPT, {"messages": history, "categories": categories}, wait=True)
+    request = condition_request(history, categories)
+    return generate(request.instruction, request.data, request.schema, request.temperature, wait=request.wait)
 
 
 def read_story(history: list[str], foods: dict[str, set[str]]) -> Story:
@@ -732,12 +797,29 @@ def apply_mentions(mentions: list[Mention], positives: list[str], avoided: list[
     return blocked
 
 
+def inside_menu_name(start: int, end: int, category: str, story: Story) -> bool:
+    """story.current[start:end]의 음식군 단어가 메뉴 이름의 일부일 뿐인가("찜닭"의 '찜', "라면"의 '면', "쌀국수" → 아시안).
+
+    메뉴 이름만 말했으면 음식군 조건이 아니다. 단, 음식군 이름 자체인 메뉴("치킨", "죽", "족발")는 음식군을 말한 것으로 본다.
+    """
+    word = story.current[start:end].strip()
+    names = {part.strip() for part in category.split("·")}
+    for food in story.foods:
+        if len(food) < len(word) or (len(food) == len(word) and word in names):
+            continue
+        for match in re.finditer(re.escape(food), story.current):
+            if match.start() <= start and end <= match.end():
+                return True
+    return False
+
+
 def resolve_category(values: dict[str, Any], result: dict[str, Any], story: Story, categories: list[str]) -> None:
     # 음식군은 정해진 목록 값이라 문장에 이름이 그대로 없어도 된다("국밥 중에서" → 국밥·해장국).
     # 대신 그 음식군을 가리키는 말이 문장에 있어야 한다.
     current = story.current
     category = result.get("meal_category")
     if category in categories and any(not FOOD_NEGATIVE.match(current[m.end():m.end() + 8])
+                                      and not inside_menu_name(m.start(), m.end(), category, story)
                                       for word in category_words(category) for m in re.finditer(re.escape(word), current)):
         values["meal_category"] = category
     elif category not in categories or story.past:
@@ -1797,40 +1879,54 @@ def safe_mood(text: Any, row: dict[str, Any], others: set[str], seen: set[str]) 
     return not re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", rest)  # 작은 모델이 섞는 한자·일본어
 
 
-def store_comments(result: dict[str, Any], use_ai: bool = True) -> None:
+def store_mood_request(result: dict[str, Any]) -> ChatRequest | None:
+    """상위 10개 매장의 AI 한마디 요청. 매장이 없으면 None."""
+    rows = result["stores"][:10]
+    if not rows:
+        return None
+    start = sum(map(ord, rows[0]["menu_name"])) % len(SCENES)  # 같은 목록이면 같은 상황(시험 가능), 메뉴마다 달라진다
+    inputs = [{"menu": short_menu(row["menu_name"]), "district": row["district"],
+               "scene": SCENES[(start + i) % len(SCENES)]} for i, row in enumerate(rows)]
+    return ChatRequest(
+        PURPOSE_MOOD,
+        "너는 배달 메뉴 앱의 한마디 작가다. 메뉴마다 scene(상황)을 살려 그 상황에 그 메뉴를 먹는 장면을 "
+        f"짧은 한마디({MOOD_MIN}~{MOOD_MAX}자, 문장이 아니어도 된다)로 쓴다. scene 낱말을 그대로 옮기지 말고 "
+        "자연스럽게 바꿔 쓰고, 끝에 그때의 기분이나 동작을 붙인다(든든하게, 가볍게, 마무리, 기분 전환, 달래기 등). "
+        f"예: scene '비 오는 날' → '{MOOD_EXAMPLES[0]}', scene '과제 끝낸 날' → '{MOOD_EXAMPLES[1]}', "
+        f"scene '주말 브런치' → '{MOOD_EXAMPLES[2]}'(예시를 그대로 쓰지 말 것). scene이 메뉴와 어울리지 않으면(아침에 피자 등) 어울리는 다른 상황을 쓴다. "
+        "뜻이 분명한 말만 쓰고 막연한 표현(풍경, 희망, 햇빛 아래 등)은 피한다. "
+        "숫자, 리뷰·손님·단골·가게 이야기, 맛·재료·식감 묘사, 가격·배달·건강·순위는 쓰지 않는다. "
+        "'따뜻한'·'퇴근길'·'고민' 같은 흔한 말을 되풀이하지 않고 메뉴마다 다른 낱말을 쓴다. "
+        'JSON {"0":"한마디","1":"한마디",...} 키는 입력 순서 번호.',
+        {"menus": inputs},
+        {"type": "object", "properties": {str(i): {"type": "string"} for i in range(len(rows))},
+         "required": [str(i) for i in range(len(rows))]}, temperature=0.8, max_tokens=800)
+
+
+def store_comments(result: dict[str, Any], use_ai: bool = True,
+                   generated: dict[str, Any] | None = None) -> None:
     """상위 10개 매장에 추천이유를 붙인다.
 
-    숫자와 사실은 서버가 정해진 문장(`fact_sentences`)으로 쓰고, 로컬 LLM은 메뉴 이름과 지역만 보고 숫자 없는
+    숫자와 사실은 서버가 정해진 문장(`fact_sentences`)으로 쓰고, LLM은 메뉴 이름과 지역만 보고 숫자 없는
     짧은 한마디만 맡는다. 한마디가 검사를 통과하지 못하거나 AI를 쓸 수 없으면 사실 문장만 보여 준다.
     `comment`(합친 문장), `comment_facts`, `comment_mood`를 채운다.
+    `generated`: 다른 공급자가 `store_mood_request`로 미리 받은 AI 출력. 없으면 로컬 AI를 부른다.
     """
     rows = result["stores"][:10]
     if not rows:
         return
     most = max(row["reviews"] for row in rows)
     place = result.get("district") or "수원시"
-    start = sum(map(ord, rows[0]["menu_name"])) % len(SCENES)  # 같은 목록이면 같은 상황(시험 가능), 메뉴마다 달라진다
-    inputs = [{"menu": short_menu(row["menu_name"]), "district": row["district"],
-               "scene": SCENES[(start + i) % len(SCENES)]} for i, row in enumerate(rows)]
-    generated: dict[str, Any] = {}
-    try:
-        if not use_ai:
-            raise Unavailable("guest")
-        generated = generate(
-            "너는 배달 메뉴 앱의 한마디 작가다. 메뉴마다 scene(상황)을 살려 그 상황에 그 메뉴를 먹는 장면을 "
-            f"짧은 한마디({MOOD_MIN}~{MOOD_MAX}자, 문장이 아니어도 된다)로 쓴다. scene 낱말을 그대로 옮기지 말고 "
-            "자연스럽게 바꿔 쓰고, 끝에 그때의 기분이나 동작을 붙인다(든든하게, 가볍게, 마무리, 기분 전환, 달래기 등). "
-            f"예: scene '비 오는 날' → '{MOOD_EXAMPLES[0]}', scene '과제 끝낸 날' → '{MOOD_EXAMPLES[1]}', "
-            f"scene '주말 브런치' → '{MOOD_EXAMPLES[2]}'(예시를 그대로 쓰지 말 것). scene이 메뉴와 어울리지 않으면(아침에 피자 등) 어울리는 다른 상황을 쓴다. "
-            "뜻이 분명한 말만 쓰고 막연한 표현(풍경, 희망, 햇빛 아래 등)은 피한다. "
-            "숫자, 리뷰·손님·단골·가게 이야기, 맛·재료·식감 묘사, 가격·배달·건강·순위는 쓰지 않는다. "
-            "'따뜻한'·'퇴근길'·'고민' 같은 흔한 말을 되풀이하지 않고 메뉴마다 다른 낱말을 쓴다. "
-            'JSON {"0":"한마디","1":"한마디",...} 키는 입력 순서 번호.',
-            {"menus": inputs},
-            {"type": "object", "properties": {str(i): {"type": "string"} for i in range(len(rows))},
-             "required": [str(i) for i in range(len(rows))]}, temperature=0.8)
-    except Unavailable:
-        pass
+    if generated is None:
+        generated = {}
+        try:
+            if not use_ai:
+                raise Unavailable("guest")
+            request = store_mood_request(result)
+            assert request is not None
+            generated = generate(request.instruction, request.data, request.schema, temperature=request.temperature)
+        except Unavailable:
+            pass
     names = {row.get("store_name") or "" for row in rows} | {row["menu_name"] for row in rows}
     seen: set[str] = set()
     used: Counter[str] = Counter()

@@ -4,6 +4,17 @@
 브라우저는 Ubuntu의 `/api/chat`을 호출하며, 백엔드만 사설 Ollama에 접근한다.
 아래 Sites·클라우드 구성은 이전 계획이며 현재 Ubuntu 데모의 실행 위치와 구분한다.
 
+## Cloudflare 구성(1.15.0, 배포 전)
+
+로컬 VM·GPU 없이 운영하는 다음 구성이 `cloudflare/`에 준비되어 있다. 브라우저는 지금과 같이 같은 출처의 `/api/*`만 부르고, Worker가 D1·Workers AI·네이버 지도를 호출한다. 자세한 내용은 [이전 계획](MIGRATION_PLAN.md)과 [배포 문서](CLOUDFLARE_DEPLOYMENT.md)에 있다. 아래 Sites 구성은 그 이전에 검토한 계획이다.
+
+| 실행 위치 | 책임 |
+| --- | --- |
+| Workers Static Assets | `pickmenu/web/` 화면과 메뉴 사진 |
+| Python Worker | 기존 API 전체(추천·회원·관리자·AI 대화), `/healthz`, 예약 정리 |
+| D1 | 카탈로그, 메뉴-리뷰 근거, 참고자료 스냅샷, 회원, 운영 기록, AI 사용량 |
+| Workers AI | 대화 조건 추출, 가게 한마디(예산·한도 안에서만) |
+
 | 실행 위치 | 책임 | 상태 |
 | --- | --- | --- |
 | ChatGPT Sites | 화면과 브라우저의 동일 출처 API 경로 | 공개 데모 운영 중. 저장소에 메뉴 API 연결 코드 준비 |

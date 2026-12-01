@@ -1,0 +1,18 @@
+{
+  "name": "pickmenu-cloudflare",
+  "private": true,
+  "description": "PickMenu Cloudflare Worker (Python Workers)",
+  "scripts": {
+    "build": "python -X utf8 scripts/build.py",
+    "dev": "python -X utf8 scripts/build.py && wrangler dev --local --port 8787",
+    "test": "python -X utf8 -m unittest discover -s tests -v",
+    "migrate:local": "wrangler d1 migrations apply DB --local",
+    "migrate:staging": "wrangler d1 migrations apply DB --env staging --remote",
+    "migrate:production": "wrangler d1 migrations apply DB --env production --remote",
+    "deploy:staging": "python -X utf8 scripts/build.py --check-vendor && wrangler deploy --env staging",
+    "deploy:production": "python -X utf8 scripts/build.py --check-vendor && wrangler deploy --env production"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}

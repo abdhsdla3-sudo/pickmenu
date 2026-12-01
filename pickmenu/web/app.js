@@ -379,6 +379,34 @@ dialog.addEventListener("close", () => {
   document.querySelector("#detail-body").replaceChildren();
 });
 
+// 컴퓨터 화면에서는 상세 창을 가운데 좁은 창 대신 휴대폰 틀 안의 화면에 겹쳐, 모바일 화면처럼 보이게 한다.
+// 휴대폰 틀이 화면 전체인 좁은 화면(760px 이하)에서는 기존 창 그대로 둔다.
+const phoneFrame = document.querySelector(".phone");
+const desktopFrame = window.matchMedia("(min-width: 761px)");
+
+function fitToPhone(target) {
+  if (!desktopFrame.matches || !phoneFrame) {
+    target.classList.remove("phone-sheet");
+    for (const key of ["left", "top", "width", "height"]) target.style.removeProperty(key);
+    return;
+  }
+  const box = phoneFrame.getBoundingClientRect();
+  const inset = parseFloat(getComputedStyle(phoneFrame).borderTopWidth) || 0;
+  target.classList.add("phone-sheet");
+  target.style.left = `${box.left + inset}px`;
+  target.style.top = `${box.top + inset}px`;
+  target.style.width = `${box.width - 2 * inset}px`;
+  target.style.height = `${box.height - 2 * inset}px`;
+}
+
+for (const type of ["resize", "scroll"]) {
+  window.addEventListener(type, () => {
+    if (!dialog.open) return;
+    fitToPhone(dialog);
+    detailMap?.invalidateSize();
+  }, {passive: true});
+}
+
 async function openDetail(item, button, store) {
   button.disabled = true;
   try {
@@ -387,7 +415,7 @@ async function openDetail(item, button, store) {
     const body = document.querySelector("#detail-body");
     body.replaceChildren(node("p", [menu.category, ...menu.components].join(" · "), "muted"));
     addReasons(body, item.reasons);
-    if (store) body.append(reviewSummary(store));
+    if (store) body.append(reviewSummary(store), storeReviews(store));
     body.append(node("p", "실제 매장 레시피와 원재료, 알레르기 및 교차접촉 정보는 확인이 필요해요.", "muted"));
     if (menu.cooking_reference) {
       const ref = menu.cooking_reference;
@@ -431,6 +459,7 @@ async function openDetail(item, button, store) {
     }
     detailMap?.remove();
     detailMap = null;
+    fitToPhone(dialog);
     dialog.showModal();
     if (store) showDetailLocation(body, store);
   } catch (error) {
@@ -472,13 +501,102 @@ function reviewSummary(store) {
   panel.append(node("p", `집계 대상 ${data.reviews.toLocaleString("ko-KR")}건 · 혼합은 좋았던 점과 아쉬운 점이 함께 있는 리뷰예요. 중립 리뷰는 집계에서 제외돼요.`));
   if (data.quantity) panel.append(node("p", `양 평가 · ${data.quantity}`));
   if (data.repeat_ratio !== undefined && !data.few) panel.append(node("p", `단골 주문 신호 ${Math.round(100 * data.repeat_ratio)}%`));
-  panel.append(node("p", `이 매장에서 이름이 다른 ${data.food} 메뉴까지 합친 결과예요. 리뷰 원문이나 항목별 불만 사유는 제공하지 않아요.`, "tiny"));
+  panel.append(node("p", `이 매장에서 이름이 다른 ${data.food} 메뉴까지 합친 결과예요. 아래 실제 리뷰는 이 메뉴를 주문한 리뷰만 보여 줘서 건수가 다를 수 있어요.`, "tiny"));
   toggle.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
   });
   section.append(toggle, panel);
   return section;
+}
+
+const reviewPlatforms = {BAEMIN: "배달의민족", CPEATS: "쿠팡이츠", YOGIYO: "요기요", NAVER: "네이버"};
+
+// 이 매장에서 이 메뉴를 주문한 실제 리뷰(로그인 회원만). 좋았던 리뷰·아쉬운 리뷰(부정·혼합)를 최근순으로 5개씩.
+// 리뷰 원문 기능이 없는 서버(404)에서는 영역을 숨긴다.
+function storeReviews(store) {
+  const section = node("section", undefined, "store-reviews");
+  section.append(node("h3", "실제 리뷰"));
+  if (!store.store_id || !store.standard_menu_id) {
+    section.hidden = true;
+    return section;
+  }
+  if (!account) {
+    section.append(node("p", "로그인하면 이 매장에서 이 메뉴를 주문한 사람들의 실제 리뷰를 볼 수 있어요.", "review-notice"));
+    return section;
+  }
+  const tabs = node("div", undefined, "review-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "리뷰 종류");
+  const list = node("ul", undefined, "review-list");
+  const more = node("button", "리뷰 더 보기", "review-more");
+  more.type = "button";
+  more.hidden = true;
+  const state = node("p", undefined, "muted review-state");
+  state.setAttribute("role", "status");
+  const buttons = {};
+  let kind = "positive";
+  let next = 0;
+  let loading = false;
+  for (const [key, label] of [["positive", "좋았던 리뷰"], ["negative", "아쉬운 리뷰"]]) {
+    const button = node("button", label, "review-tab");
+    button.type = "button";
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(key === kind));
+    button.addEventListener("click", () => {
+      if (key === kind || loading) return;
+      kind = key;
+      for (const [other, tab] of Object.entries(buttons)) tab.setAttribute("aria-selected", String(other === kind));
+      list.replaceChildren();
+      next = 0;
+      load();
+    });
+    buttons[key] = button;
+    tabs.append(button);
+  }
+  async function load() {
+    loading = true;
+    more.disabled = true;
+    state.textContent = "리뷰를 불러오는 중이에요…";
+    const params = new URLSearchParams({menu: store.standard_menu_id, store: store.store_id, kind, offset: String(next)});
+    try {
+      const response = await fetch(`/api/stores/reviews?${params}`);
+      if (response.status === 404) {
+        section.hidden = true;
+        return;
+      }
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "리뷰를 불러오지 못했어요.");
+      buttons.positive.textContent = `좋았던 리뷰 ${data.counts.positive.toLocaleString("ko-KR")}`;
+      buttons.negative.textContent = `아쉬운 리뷰 ${(data.counts.negative + data.counts.mixed).toLocaleString("ko-KR")}`;
+      for (const review of data.reviews) list.append(reviewItem(review));
+      next = data.next;
+      more.hidden = data.next === null;
+      state.textContent = data.total ? ""
+        : kind === "positive" ? "좋았다고 분류된 리뷰가 없어요." : "아쉽다고 분류된 리뷰가 없어요.";
+    } catch (error) {
+      state.textContent = error.message.startsWith("리뷰") || error.message.startsWith("로그인") ? error.message
+        : "리뷰를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.";
+    } finally {
+      loading = false;
+      more.disabled = false;
+    }
+  }
+  more.addEventListener("click", load);
+  section.append(tabs, list, more, state,
+    node("p", "배달 앱에 남겨진 리뷰 원문이에요(작성자 정보는 빼고, 연락처는 가렸어요). "
+      + "좋았던·아쉬운 리뷰는 리뷰 전체 내용을 자동 분류한 결과라 틀릴 수 있어요.", "tiny"));
+  load();
+  return section;
+}
+
+function reviewItem(review) {
+  const item = node("li", undefined, "review-item");
+  const meta = [review.rating ? `★ ${review.rating}` : "", reviewPlatforms[review.platform] || "",
+    review.date ? review.date.replaceAll("-", ".") : "",
+    review.sentiment === "혼합" ? "좋은 점·아쉬운 점 함께" : ""].filter(Boolean).join(" · ");
+  item.append(node("p", review.text, "review-text"), node("p", meta, "review-meta"));
+  return item;
 }
 
 async function showDetailLocation(body, store) {

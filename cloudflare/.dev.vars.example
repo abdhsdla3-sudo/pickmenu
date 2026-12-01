@@ -1,0 +1,20 @@
+# 로컬 개발용 비밀값 예시. 복사해서 .dev.vars로 쓴다(.dev.vars는 Git에 올리지 않는다).
+#   copy .dev.vars.example .dev.vars
+# 실제 운영 값은 `wrangler secret put 이름 --env production`으로 등록한다.
+
+# 회원 아이디 HMAC·프로필 암호화 키(기존 account-keys.json 내용과 같은 JSON 한 줄).
+# 로컬 개발에는 새로 만든 개발용 키를 쓴다:
+#   python -c "import json,secrets;from cryptography.fernet import Fernet;print(json.dumps({'encryption':Fernet.generate_key().decode(),'lookup':secrets.token_hex(32)}))"
+PICKMENU_ACCOUNT_KEYS={"encryption":"<Fernet 키>","lookup":"<64자리 16진수>"}
+
+# 네이버 클라우드 Maps(주소 검색). 없으면 주소 검색만 꺼진다.
+PICKMENU_NAVER_CLIENT_ID=
+PICKMENU_NAVER_CLIENT_SECRET=
+
+# 선택: 개발 PC의 Ollama로 AI를 시험할 때(운영에서는 쓸 수 없다)
+# PICKMENU_AI_PROVIDER=ollama
+# PICKMENU_LLM_URL=http://127.0.0.1:11434
+# PICKMENU_LLM_MODEL=qwen3:8b-q4_K_M
+
+# 선택: 서버 간 API 토큰(설정하면 /api/* 에 Authorization: Bearer 필요)
+# PICKMENU_API_TOKEN=

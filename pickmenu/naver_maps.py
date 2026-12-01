@@ -74,7 +74,11 @@ def _call(url: str) -> dict[str, Any]:
 
 def geocode(query: str) -> list[dict[str, Any]]:
     """주소 → 후보 최대 5개 [{address, lat, lng}]."""
-    data = _call(GEOCODE + quote(query))
+    return parse_geocode(_call(GEOCODE + quote(query)), query)
+
+
+def parse_geocode(data: dict[str, Any], query: str) -> list[dict[str, Any]]:
+    """Geocoding 응답 → 후보 최대 5개(네트워크 없이 해석, Cloudflare Worker도 쓴다)."""
     found = []
     for item in (data.get("addresses") or [])[:5]:
         try:
@@ -88,7 +92,11 @@ def geocode(query: str) -> list[dict[str, Any]]:
 
 def reverse(lat: float, lng: float) -> str | None:
     """좌표 → 도로명 주소(없으면 지번). 찾지 못하면 None."""
-    data = _call(REVERSE + quote(f"{lng},{lat}"))
+    return parse_reverse(_call(REVERSE + quote(f"{lng},{lat}")))
+
+
+def parse_reverse(data: dict[str, Any]) -> str | None:
+    """Reverse Geocoding 응답 → 주소(네트워크 없이 해석)."""
     for result in data.get("results") or []:
         region = result.get("region") or {}
         parts = [(region.get(f"area{i}") or {}).get("name", "") for i in range(1, 5)]

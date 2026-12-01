@@ -27,7 +27,25 @@ def key_path(database: Path) -> Path:
     return Path(configured).expanduser().resolve() if configured else database.with_suffix(".key")
 
 
+def _keys_from_env() -> tuple[Fernet, bytes] | None:
+    """PICKMENU_ACCOUNT_KEYS(키 파일과 같은 JSON)가 있으면 파일 대신 쓴다.
+    Cloudflare Workers처럼 파일을 둘 수 없는 환경에서 비밀값(Secret)으로 키를 받는다. 새 키는 만들지 않는다."""
+    raw = os.environ.get("PICKMENU_ACCOUNT_KEYS")
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+        lookup = bytes.fromhex(value["lookup"])
+        if len(lookup) != 32:
+            raise ValueError("invalid key")
+        return Fernet(value["encryption"].encode()), lookup
+    except (ValueError, KeyError, TypeError):
+        raise StorageError("계정 암호화 키를 사용할 수 없습니다.") from None
+
+
 def keys(database: Path) -> tuple[Fernet, bytes]:
+    if (configured := _keys_from_env()) is not None:
+        return configured
     path = key_path(database)
     try:
         with _key_lock:

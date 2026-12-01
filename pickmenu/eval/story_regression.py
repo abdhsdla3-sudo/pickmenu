@@ -147,7 +147,7 @@ def main() -> int:
     parser.add_argument("--out", default=str(Path(tempfile.gettempdir()) / "pickmenu-story-regression"))
     parser.add_argument("--write-baseline", action="store_true", help="이번 결과를 기준 점수로 저장")
     parser.add_argument("--live", action="store_true", help="기록 대신 실제 AI를 부른다(PICKMENU_LLM_URL 필요)")
-    parser.add_argument("--prompt", choices=("v1", "v2"), help="실제 AI에 쓸 출력 형식(PICKMENU_LLM_PROMPT)")
+    parser.add_argument("--prompt", choices=("v1", "v1-plus", "v2"), help="실제 AI에 쓸 출력 형식(PICKMENU_LLM_PROMPT)")
     parser.add_argument("--only", default="", help="이 id 앞부분(쉼표로 여럿)으로 시작하는 문장만 실행")
     args = parser.parse_args()
     if args.prompt:

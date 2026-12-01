@@ -1,0 +1,16 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; style-src 'self' https://cdnjs.cloudflare.com; img-src 'self' data: https://cdnjs.cloudflare.com https://tile.openstreetmap.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'
+
+/menu-photos/*
+  Cache-Control: public, max-age=86400
+
+/meal-category-icons.webp
+  Cache-Control: public, max-age=86400
+
+/*.js
+  Cache-Control: no-cache
+
+/*.css
+  Cache-Control: no-cache
