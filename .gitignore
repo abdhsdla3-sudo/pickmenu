@@ -32,6 +32,11 @@ pgadmin-first-login.txt
 postgresql-login.txt
 sqlite-web-login.txt
 /pickmenu/local/
+/pickmenu/training/base/
+/pickmenu/training/data/
+/pickmenu/training/out*/
+/pickmenu/training/merged*/
+/pickmenu/training/data-prep/**/*.jsonl
 /pickmenu-share/catalog.json
 /pickmenu-share/web/
 /pickmenu-share/dist/

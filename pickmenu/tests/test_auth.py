@@ -165,7 +165,7 @@ class AuthTest(unittest.TestCase):
         other, _ = auth.signup(registration("other_user"))
         first_id = auth.current(token)[0]
         second_id = auth.current(other)[0]
-        with auth.connect() as db:
+        with closing(auth.connect()) as db, db:
             row = db.execute("SELECT username,profile,username_masked FROM users WHERE id=?", (first_id,)).fetchone()
             self.assertTrue(row[0].startswith("u1:"))
             self.assertTrue(row[1].startswith("enc:v1:"))
@@ -192,7 +192,7 @@ class AuthTest(unittest.TestCase):
     def test_legacy_account_and_session_survive_encryption_migration(self):
         path = auth.users_path()
         password = auth.hash_password("legacy-password")
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,"
                 "password_hash TEXT NOT NULL,profile TEXT,created_at INTEGER NOT NULL);"
                 "CREATE TABLE sessions(token_hash TEXT PRIMARY KEY,user_id INTEGER REFERENCES users(id) "
@@ -214,7 +214,7 @@ class AuthTest(unittest.TestCase):
         self.assertEqual(current[1]["profile"]["gender"], "undisclosed")
         self.assertEqual(auth.login({"username": "legacy_user", "password": "legacy-password"})[1]
                          ["user"]["username"], "l***")
-        with auth.connect() as db:
+        with closing(auth.connect()) as db, db:
             db.execute("VACUUM")
         self.assertNotIn(b"legacy_user", path.read_bytes())
         self.assertNotIn("이전닉네임".encode(), path.read_bytes())
